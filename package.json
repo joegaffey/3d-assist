@@ -1,0 +1,18 @@
+{
+  "name": "3d-assist",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Three.js model review viewer and feedback server for Blender MCP workflows",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "dev": "node --watch server/index.mjs",
+    "feedback": "node scripts/feedback.mjs",
+    "blender": "scripts/blender-headless.sh",
+    "export-sample": "scripts/blender-headless.sh --python scripts/make-sample.py",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  }
+}

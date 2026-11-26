@@ -1,0 +1,12 @@
+node_modules/
+.data/
+FEEDBACK.md
+models/*
+!models/.gitkeep
+!models/README.md
+!models/sample.glb
+*.log
+.DS_Store
+.playwright-mcp/
+.env
+.env.*

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>3D Assist — model review</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4">
+              <path d="M12 2.8 20 7v10l-8 4.2L4 17V7l8-4.2Z" />
+              <path d="M4 7l8 4.3L20 7M12 11.3v9.9" />
+            </svg>
+          </span>
+          <span class="brand-copy">
+            <strong>3D Assist</strong>
+            <span>review loop</span>
+          </span>
+        </div>
+
+        <div class="model-picker">
+          <label for="model-select">Model</label>
+          <select id="model-select" aria-label="Choose a model"></select>
+          <button id="reload-model" class="icon-btn" type="button" title="Reload model" aria-label="Reload model">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <path d="M20 11a8 8 0 1 0-2.3 6.3" />
+              <path d="M20 4v7h-7" />
+            </svg>
+          </button>
+          <button id="upload-model" class="icon-btn" type="button" title="Upload model" aria-label="Upload model">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <path d="M12 16V4M7.5 8.5 12 4l4.5 4.5" />
+              <path d="M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14" />
+            </svg>
+          </button>
+          <input id="model-file" type="file" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" hidden />
+        </div>
+
+        <div class="topbar-actions">
+          <span id="blender-status" class="status status-offline" title="Blender MCP connection">
+            <span class="status-dot"></span>
+            <span id="blender-label">Blender offline</span>
+          </span>
+          <a class="ghost-btn" href="/api/feedback" target="_blank" rel="noopener">FEEDBACK.md</a>
+          <button id="fit-view" class="ghost-btn" type="button">Fit view</button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <aside class="sidebar">
+          <div class="sidebar-head">
+            <div>
+              <h1>Review notes</h1>
+              <p id="comment-summary">Loading…</p>
+            </div>
+            <div id="filter-tabs" class="filter-tabs" role="group" aria-label="Filter notes">
+              <button type="button" data-filter="open" class="is-active">Open</button>
+              <button type="button" data-filter="all">All</button>
+              <button type="button" data-filter="resolved">Resolved</button>
+            </div>
+          </div>
+
+          <div id="comment-list" class="comment-list" aria-live="polite"></div>
+
+          <div class="sidebar-foot">
+            <p class="tip">
+              Click the model to pin a note. Drag to orbit, scroll to zoom.
+            </p>
+            <p id="model-meta" class="model-meta"></p>
+          </div>
+        </aside>
+
+        <section id="stage" class="stage">
+          <canvas id="viewport"></canvas>
+          <div id="labels" class="label-layer"></div>
+
+          <div class="view-tools" role="toolbar" aria-label="View options">
+            <div id="pick-mode" class="segmented" role="group" aria-label="Picking mode">
+              <button type="button" data-pick="surface" class="is-active" aria-pressed="true" title="Anchor at the clicked surface point (1)">Surface</button>
+              <button type="button" data-pick="face" aria-pressed="false" title="Target the clicked triangle (2)">Face</button>
+              <button type="button" data-pick="vertex" aria-pressed="false" title="Snap to the nearest triangle vertex (3)">Vertex</button>
+            </div>
+            <button id="toggle-wireframe" class="tool-btn" type="button" aria-pressed="false" title="Toggle wireframe overlay (W)">Wireframe</button>
+          </div>
+          <div id="inspect-readout" class="inspect-readout" aria-hidden="true" hidden></div>
+
+          <div id="stage-hint" class="stage-hint">Click the model to leave a note</div>
+
+          <div id="drop-overlay" class="drop-overlay" hidden>
+            <div class="drop-card">
+              <span class="drop-glyph" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path d="M12 16.5V4M7 9l5-5 5 5" />
+                  <path d="M4.5 14.5v4A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5v-4" />
+                </svg>
+              </span>
+              <strong>Drop a model to review</strong>
+              <span>.glb recommended, .gltf must be self-contained · 256 MB max</span>
+            </div>
+          </div>
+
+          <div id="loading" class="loading" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="loading-label">Loading model…</span>
+          </div>
+
+          <div id="stage-empty" class="stage-empty" hidden>
+            <span class="empty-glyph" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3">
+                <path d="M12 3 20 7.4v9.2L12 21l-8-4.4V7.4L12 3Z" />
+                <path d="M4 7.4l8 4.4 8-4.4M12 11.8V21" />
+              </svg>
+            </span>
+            <h2>No models yet</h2>
+            <p>Export a GLB to <code>models/</code>, or upload one.</p>
+            <button id="empty-upload" class="ghost-btn" type="button">Upload a model</button>
+          </div>
+
+          <form id="composer" class="composer" hidden>
+            <div class="composer-head">
+              <div class="composer-title">
+                <span class="eyebrow">New note</span>
+                <span id="anchor-object" class="anchor-object"></span>
+              </div>
+              <button id="composer-close" class="icon-btn" type="button" aria-label="Close note form">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6 6 18" />
+                </svg>
+              </button>
+            </div>
+
+            <div id="kind-picker" class="kind-picker" role="radiogroup" aria-label="Note kind">
+              <button type="button" data-kind="feedback" class="is-active" role="radio" aria-checked="true">Feedback</button>
+              <button type="button" data-kind="instruction" role="radio" aria-checked="false">Instruction</button>
+              <button type="button" data-kind="note" role="radio" aria-checked="false">Note</button>
+            </div>
+
+            <textarea
+              id="note-text"
+              rows="4"
+              maxlength="4000"
+              placeholder="What should change here? Be specific — the agent reads this."
+              required
+            ></textarea>
+
+            <div class="composer-meta">
+              <label class="check">
+                <input id="include-shot" type="checkbox" checked />
+                <span>Attach screenshot</span>
+              </label>
+              <span id="shot-state" class="shot-state">Captured</span>
+              <img id="shot-preview" class="shot-preview" alt="Screenshot preview" hidden />
+            </div>
+
+            <div class="composer-actions">
+              <button id="composer-cancel" class="ghost-btn" type="button">Cancel</button>
+              <button id="composer-submit" class="primary-btn" type="submit">Add note</button>
+            </div>
+          </form>
+
+          <div id="lightbox" class="lightbox" hidden>
+            <button id="lightbox-close" class="icon-btn lightbox-close" type="button" aria-label="Close screenshot">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18" />
+              </svg>
+            </button>
+            <img id="lightbox-img" alt="Review screenshot" />
+          </div>
+
+          <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+        </section>
+      </main>
+    </div>
+
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/vendor/three/three.module.js",
+          "three/addons/": "/vendor/addons/"
+        }
+      }
+    </script>
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>
