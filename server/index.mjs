@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { createReadStream, createWriteStream, watch } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { AgentCoordinator } from './agent.mjs';
 import { CommentStore, HttpError, serializeComment } from './store.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -15,6 +16,7 @@ const WEB_DIR = path.join(ROOT, 'web');
 const MODELS_DIR = path.join(ROOT, 'models');
 const DATA_DIR = path.join(ROOT, '.data');
 const SHOTS_DIR = path.join(DATA_DIR, 'shots');
+const BACKUP_DIR = path.join(DATA_DIR, 'model-backups');
 const FEEDBACK_FILE = path.join(ROOT, 'FEEDBACK.md');
 const THREE_BUILD = path.join(ROOT, 'node_modules/three/build');
 const THREE_ADDONS = path.join(ROOT, 'node_modules/three/examples/jsm');
@@ -25,6 +27,7 @@ const BLENDER_HOST = process.env.BLENDER_HOST ?? '127.0.0.1';
 const BLENDER_PORT = Number(process.env.BLENDER_PORT ?? 9876);
 const MAX_BODY = 12 * 1024 * 1024;
 const MAX_MODEL_BYTES = 256 * 1024 * 1024;
+const MODEL_VERSION_CACHE = new Map();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -123,6 +126,60 @@ async function listModels(dir = MODELS_DIR, prefix = '') {
   return models.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+async function snapshotModel(claimId, name) {
+  const source = safeJoin(MODELS_DIR, name);
+  if (!source) return null;
+  const stat = await fs.stat(source).catch(() => null);
+  if (!stat || !stat.isFile()) return null;
+  await fs.mkdir(BACKUP_DIR, { recursive: true });
+  const extension = path.extname(source).toLowerCase() || '.glb';
+  const relative = path.join('model-backups', `${claimId}${extension}`);
+  await fs.copyFile(source, path.join(DATA_DIR, relative));
+  return relative;
+}
+
+async function restoreModelSnapshot(snapshot, name) {
+  const source = safeJoin(DATA_DIR, snapshot);
+  const target = safeJoin(MODELS_DIR, name);
+  if (!source || !target) throw new HttpError(400, 'invalid undo snapshot or model');
+  const stat = await fs.stat(source).catch(() => null);
+  if (!stat || !stat.isFile()) throw new HttpError(409, 'undo snapshot is missing');
+  const temp = path.join(
+    MODELS_DIR,
+    `.restore-${process.pid}-${randomBytes(4).toString('hex')}${path.extname(target) || '.glb'}`,
+  );
+  await fs.copyFile(source, temp);
+  await fs.rename(temp, target);
+  MODEL_VERSION_CACHE.clear();
+}
+
+async function deleteModelSnapshot(snapshot) {
+  const file = safeJoin(DATA_DIR, snapshot);
+  if (!file) return;
+  await fs.unlink(file);
+}
+
+async function modelVersion(name) {
+  if (!name) return null;
+  const file = safeJoin(MODELS_DIR, name);
+  if (!file) return null;
+  let stat;
+  try {
+    stat = await fs.stat(file);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile()) return null;
+  const key = `${file}:${stat.size}:${stat.mtimeMs}`;
+  if (MODEL_VERSION_CACHE.has(key)) return MODEL_VERSION_CACHE.get(key);
+  if (MODEL_VERSION_CACHE.size > 100) MODEL_VERSION_CACHE.clear();
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  const digest = hash.digest('hex');
+  MODEL_VERSION_CACHE.set(key, digest);
+  return digest;
+}
+
 async function sendFile(req, res, file, { cache = false } = {}) {
   let stat;
   try {
@@ -204,6 +261,7 @@ const store = new CommentStore({
   shotsDir: SHOTS_DIR,
   feedbackFile: FEEDBACK_FILE,
 });
+const agent = new AgentCoordinator({ dataDir: DATA_DIR });
 
 function modelName(value) {
   const requested = String(value ?? '').trim();
@@ -320,7 +378,96 @@ async function handleApi(req, res, pathname, url) {
       comments: store.list().map(serializeComment),
       activeModel: store.activeModel,
       feedbackFile: FEEDBACK_FILE,
+      agent: agent.summary(store.list()),
     });
+  }
+
+  if (pathname === '/api/agent/state' && req.method === 'GET') {
+    return sendJson(res, 200, agent.summary(store.list()));
+  }
+
+  if (pathname === '/api/agent/next' && req.method === 'GET') {
+    const waitSeconds = Math.min(
+      Math.max(Number(url.searchParams.get('wait') ?? 0) || 0, 0),
+      60,
+    );
+    const leaseSeconds = Math.min(
+      Math.max(Number(url.searchParams.get('lease') ?? 900) || 900, 1),
+      86400,
+    );
+    const result = await agent.claimNext({
+      getComments: () => store.list(),
+      getModelVersion: modelVersion,
+      getActiveModel: () => store.activeModel,
+      snapshotModel,
+      waitMs: waitSeconds * 1000,
+      leaseMs: leaseSeconds * 1000,
+      owner: url.searchParams.get('owner'),
+    });
+    if (!result) return sendJson(res, 200, { claim: null, note: null });
+    broadcast('agent', {
+      at: Date.now(),
+      action: 'claimed',
+      claim: result.claim,
+      commentId: result.claim.commentId,
+    });
+    const note = serializeComment(result.comment);
+    note.screenshotPath = result.comment.screenshot
+      ? path.join(SHOTS_DIR, path.basename(result.comment.screenshot))
+      : null;
+    return sendJson(res, 200, { claim: result.claim, note });
+  }
+
+  const undoMatch = /^\/api\/agent\/comments\/([A-Za-z0-9_-]+)\/undo$/.exec(pathname);
+  if (undoMatch && req.method === 'POST') {
+    const body = await readJson(req);
+    const result = await agent.undo(undoMatch[1], {
+      confirm: body.confirm === true,
+      restoreSnapshot: restoreModelSnapshot,
+      deleteSnapshot: deleteModelSnapshot,
+    });
+    broadcast('agent', {
+      at: Date.now(),
+      action: 'undone',
+      commentId: result.commentId,
+      reverted: result.reverted,
+    });
+    broadcast('models', { at: Date.now(), undone: result.commentId });
+    return sendJson(res, 200, result);
+  }
+
+  const claimMatch = /^\/api\/agent\/claims\/([A-Za-z0-9_-]+)\/(complete|release)$/.exec(
+    pathname,
+  );
+  if (claimMatch && req.method === 'POST') {
+    const claimId = claimMatch[1];
+    if (claimMatch[2] === 'complete') {
+      const body = await readJson(req);
+      const result = await agent.complete(claimId, body, {
+        comments: store.list(),
+        getModelVersion: modelVersion,
+      });
+      broadcast('agent', {
+        at: Date.now(),
+        action: 'completed',
+        claimId,
+        commentId: result.claim.commentId,
+        status: result.handled.status,
+      });
+      return sendJson(res, 200, {
+        claim: result.claim,
+        handled: result.handled,
+        note: serializeComment(result.comment),
+      });
+    }
+    const claim = await agent.release(claimId);
+    broadcast('agent', {
+      at: Date.now(),
+      action: 'released',
+      claimId,
+      commentId: claim.commentId,
+    });
+    return sendJson(res, 200, { claim });
   }
 
   if (pathname === '/api/models' && req.method === 'GET') {
@@ -463,6 +610,7 @@ function watchModels() {
 async function main() {
   await fs.mkdir(MODELS_DIR, { recursive: true });
   await store.init();
+  await agent.init();
   watchModels();
 
   server.listen(PORT, HOST, () => {

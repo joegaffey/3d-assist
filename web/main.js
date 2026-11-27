@@ -29,6 +29,13 @@ const dom = {
   filterTabs: $('#filter-tabs'),
   commentList: $('#comment-list'),
   commentSummary: $('#comment-summary'),
+  notesActivity: $('#notes-activity'),
+  partsPanel: $('#parts-panel'),
+  partsSummary: $('#parts-summary'),
+  partsList: $('#parts-list'),
+  showAllParts: $('#show-all-parts'),
+  stageFlash: $('#stage-flash'),
+  modelPicker: $('.model-picker'),
   modelMeta: $('#model-meta'),
   composer: $('#composer'),
   composerClose: $('#composer-close'),
@@ -51,10 +58,13 @@ const MAX_MODEL_BYTES = 256 * 1024 * 1024;
 const state = {
   models: [],
   comments: [],
+  agent: { status: {} },
   activeModel: null,
   loadedModel: null,
   filter: 'open',
   selectedId: null,
+  editingId: null,
+  editDraft: '',
   pending: null,
   pinObjects: [],
   loadingToken: 0,
@@ -65,6 +75,13 @@ const state = {
   wireframe: false,
   wireframeLines: [],
   modelRadius: 0,
+  selectedPart: null,
+  partVisibility: new Map(),
+  commentsLoaded: false,
+  flashIds: new Set(),
+  flashTimer: null,
+  notesActivityTimer: null,
+  modelFlashTimer: null,
   toastTimer: null,
   hintTimer: null,
 };
@@ -145,6 +162,23 @@ const pinGroup = new THREE.Group();
 pinGroup.name = 'review-pins';
 scene.add(pinGroup);
 
+const partHighlight = new THREE.LineSegments(
+  new THREE.BufferGeometry(),
+  new THREE.LineBasicMaterial({
+    color: 0x6ee7c8,
+    transparent: true,
+    opacity: 0.9,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  }),
+);
+partHighlight.matrixAutoUpdate = false;
+partHighlight.frustumCulled = false;
+partHighlight.visible = false;
+partHighlight.renderOrder = 9;
+scene.add(partHighlight);
+
 const hoverGroup = new THREE.Group();
 hoverGroup.name = 'inspect-hover';
 scene.add(hoverGroup);
@@ -215,6 +249,8 @@ let modelScene = null;
 let pickables = [];
 let commentTimer = null;
 let modelTimer = null;
+let agentTimer = null;
+let pendingAgentEvent = null;
 let events = null;
 let hoverRaf = 0;
 const hoverClient = { x: 0, y: 0 };
@@ -373,12 +409,18 @@ function disposeModel() {
   state.loadedModel = null;
   state.wireframeLines = [];
   state.modelRadius = 0;
+  partHighlight.visible = false;
+  partHighlight.geometry.dispose();
+  partHighlight.geometry = new THREE.BufferGeometry();
+  dom.partsPanel.hidden = true;
   clearHover();
   renderPins();
 }
 
 function clearModel() {
   disposeModel();
+  state.selectedPart = null;
+  state.partVisibility.clear();
   dom.stageEmpty.hidden = false;
   dom.modelMeta.textContent = '';
 }
@@ -558,6 +600,111 @@ function renderPins() {
   }
 }
 
+function partLabel(mesh, index = 0) {
+  return mesh.name || (mesh.parent && mesh.parent.name) || `Mesh ${index + 1}`;
+}
+
+function partMeshes() {
+  return pickables.map((mesh, index) => ({ mesh, name: partLabel(mesh, index) }));
+}
+
+function updatePartHighlight() {
+  const part = partMeshes().find((item) => item.name === state.selectedPart);
+  if (!part || !part.mesh.visible) {
+    partHighlight.visible = false;
+    return;
+  }
+  partHighlight.geometry.dispose();
+  partHighlight.geometry = new THREE.WireframeGeometry(part.mesh.geometry);
+  partHighlight.matrix.copy(part.mesh.matrixWorld);
+  partHighlight.updateMatrixWorld(true);
+  partHighlight.visible = true;
+}
+
+function renderParts() {
+  if (!modelScene || !pickables.length) {
+    dom.partsPanel.hidden = true;
+    dom.partsList.innerHTML = '';
+    dom.partsSummary.textContent = '';
+    return;
+  }
+
+  dom.partsPanel.hidden = false;
+  const parts = partMeshes();
+  const hidden = parts.filter((part) => !part.mesh.visible).length;
+  dom.partsSummary.textContent = `${parts.length} part${parts.length === 1 ? '' : 's'}${
+    hidden ? ` · ${hidden} hidden` : ''
+  }`;
+  dom.showAllParts.disabled = hidden === 0;
+
+  dom.partsList.innerHTML = parts
+    .map(({ mesh, name }) => {
+      const visible = mesh.visible;
+      const selected = state.selectedPart === name;
+      const safe = escapeHtml(name);
+      const eye = visible
+        ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+             <path d="M2.4 12s3.6-6.4 9.6-6.4S21.6 12 21.6 12s-3.6 6.4-9.6 6.4S2.4 12 2.4 12Z" />
+             <circle cx="12" cy="12" r="2.6" />
+           </svg>`
+        : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+             <path d="M2.4 12s3.6-6.4 9.6-6.4S21.6 12 21.6 12s-3.6 6.4-9.6 6.4S2.4 12 2.4 12Z" />
+             <circle cx="12" cy="12" r="2.6" />
+             <path d="M4 4l16 16" />
+           </svg>`;
+      return `<div class="part-row${selected ? ' is-selected' : ''}${
+        visible ? '' : ' is-hidden'
+      }" data-name="${safe}">
+        <button type="button" class="part-select" data-action="select" title="Select ${safe}">
+          <span class="part-dot" aria-hidden="true"></span>
+          <span class="part-name">${safe}</span>
+        </button>
+        <button type="button" class="part-eye${visible ? '' : ' is-hidden'}" data-action="visibility"
+          aria-pressed="${visible ? 'false' : 'true'}"
+          aria-label="${visible ? 'Hide' : 'Show'} ${safe}"
+          title="${visible ? 'Hide' : 'Show'} ${safe}">${eye}</button>
+      </div>`;
+    })
+    .join('');
+}
+
+function selectPart(name) {
+  state.selectedPart = state.selectedPart === name ? null : name;
+  renderParts();
+  updatePartHighlight();
+}
+
+function setPartVisible(name, visible, { announce = true } = {}) {
+  state.partVisibility.set(name, visible);
+  for (const part of partMeshes()) {
+    if (part.name === name) part.mesh.visible = visible;
+  }
+  updatePartHighlight();
+  renderParts();
+  if (announce) showToast(`${name} ${visible ? 'shown' : 'hidden'}`);
+}
+
+function showAllParts() {
+  for (const part of partMeshes()) {
+    part.mesh.visible = true;
+    state.partVisibility.set(part.name, true);
+  }
+  updatePartHighlight();
+  renderParts();
+  showToast('All parts shown');
+}
+
+function applyPartVisibility() {
+  const names = new Set();
+  for (const part of partMeshes()) {
+    names.add(part.name);
+    part.mesh.visible = state.partVisibility.get(part.name) !== false;
+  }
+  if (state.selectedPart && !names.has(state.selectedPart)) state.selectedPart = null;
+  renderParts();
+  updatePartHighlight();
+}
+
 function raycastAt(clientX, clientY) {
   const rect = dom.canvas.getBoundingClientRect();
   if (!rect.width || !rect.height) return [];
@@ -566,7 +713,10 @@ function raycastAt(clientX, clientY) {
     -((clientY - rect.top) / rect.height) * 2 + 1,
   );
   raycaster.setFromCamera(pointer, camera);
-  return raycaster.intersectObjects(pickables, false);
+  return raycaster.intersectObjects(
+    pickables.filter((mesh) => mesh.visible),
+    false,
+  );
 }
 
 function resolveHit(hit) {
@@ -748,6 +898,29 @@ function setWireframe(enabled) {
   for (const lines of state.wireframeLines) lines.visible = state.wireframe;
 }
 
+function agentBadge(comment) {
+  const info = state.agent && state.agent.status ? state.agent.status[comment.id] : null;
+  if (!info) return '';
+  const labels = {
+    working: 'Agent working',
+    done: 'Handled',
+    blocked: 'Blocked',
+    skipped: 'Skipped',
+  };
+  const label = labels[info.status] || info.status;
+  const title = [
+    info.owner ? `owner: ${info.owner}` : null,
+    info.summary || null,
+    info.completedAt ? `completed: ${formatTime(info.completedAt)}` : null,
+    info.expiresAt ? `lease ends: ${formatTime(info.expiresAt)}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return `<span class="agent-badge agent-${escapeHtml(info.status)}"${
+    title ? ` title="${escapeHtml(title)}"` : ''
+  }>${escapeHtml(label)}</span>`;
+}
+
 function commentCard(comment, number) {
   const kind = ['feedback', 'instruction', 'note'].includes(comment.kind)
     ? comment.kind
@@ -781,34 +954,58 @@ function commentCard(comment, number) {
   const cameraAction = comment.camera
     ? '<button type="button" class="mini-btn" data-action="camera">View</button>'
     : '';
+  const undoable = Boolean(
+    state.agent && state.agent.status && state.agent.status[comment.id]?.undoable,
+  );
+  const editing = state.editingId === comment.id;
+  const editButton =
+    !comment.resolved && !editing
+      ? '<button type="button" class="mini-btn" data-action="edit">Edit</button>'
+      : '';
+  const textBlock = editing
+    ? `<textarea class="comment-edit-input" data-edit-id="${escapeHtml(
+        comment.id,
+      )}" rows="4" maxlength="4000">${escapeHtml(state.editDraft)}</textarea>`
+    : `<p class="comment-text">${escapeHtml(comment.text)}</p>`;
+  const actions = editing
+    ? `<button type="button" class="mini-btn undo" data-action="save-edit">Save</button>
+       <button type="button" class="mini-btn" data-action="cancel-edit">Cancel</button>`
+    : `${cameraAction}
+       ${
+         undoable
+           ? '<button type="button" class="mini-btn undo" data-action="undo">Undo</button>'
+           : ''
+       }
+       ${editButton}
+       <button type="button" class="mini-btn resolve" data-action="resolve">${
+         comment.resolved ? 'Reopen' : 'Resolve'
+       }</button>
+       <span class="spacer"></span>
+       <button type="button" class="mini-btn danger" data-action="delete">Delete</button>`;
   const labelNumber = comment.resolved ? '✓' : number ?? '·';
 
   return `
     <article class="comment-card${comment.resolved ? ' is-resolved' : ''}${
       state.selectedId === comment.id ? ' is-selected' : ''
+    }${state.flashIds.has(comment.id) ? ' is-flash' : ''}${
+      editing ? ' is-editing' : ''
     }" data-id="${escapeHtml(comment.id)}">
       <div class="comment-number">${labelNumber}</div>
       <div class="comment-body">
         <div class="comment-topline">
           <span class="kind-badge kind-${kind}">${label}</span>
+          ${agentBadge(comment)}
           <span class="comment-time" title="${escapeHtml(comment.createdAt)}">${formatTime(
             comment.createdAt,
             true,
           )}</span>
         </div>
         ${object}
-        <p class="comment-text">${escapeHtml(comment.text)}</p>
+        ${textBlock}
         ${shot}
         ${point}
         ${targetLine}
-        <div class="comment-actions">
-          ${cameraAction}
-          <button type="button" class="mini-btn resolve" data-action="resolve">${
-            comment.resolved ? 'Reopen' : 'Resolve'
-          }</button>
-          <span class="spacer"></span>
-          <button type="button" class="mini-btn danger" data-action="delete">Delete</button>
-        </div>
+        <div class="comment-actions">${actions}</div>
       </div>
     </article>
   `;
@@ -853,17 +1050,96 @@ function renderComments() {
     .join('');
 }
 
-async function refreshComments() {
-  const data = await request('/api/comments');
-  state.comments = Array.isArray(data.comments) ? data.comments : [];
+function commentSignature(comment) {
+  return `${comment.resolved}|${comment.updatedAt}|${comment.text}|${comment.kind}`;
+}
+
+function showNotesActivity(label) {
+  dom.notesActivity.textContent = label;
+  dom.notesActivity.hidden = false;
+  clearTimeout(state.notesActivityTimer);
+  state.notesActivityTimer = setTimeout(() => {
+    dom.notesActivity.hidden = true;
+  }, 4500);
+}
+
+function scheduleCommentFlashClear() {
+  clearTimeout(state.flashTimer);
+  state.flashTimer = setTimeout(() => {
+    state.flashIds.clear();
+    for (const card of dom.commentList.querySelectorAll('.comment-card.is-flash')) {
+      card.classList.remove('is-flash');
+    }
+  }, 1800);
+}
+
+async function refreshComments({ source = 'local' } = {}) {
+  const previous = new Map(state.comments.map((comment) => [comment.id, comment]));
+  const firstLoad = !state.commentsLoaded;
+  const [data, agentData] = await Promise.all([
+    request('/api/comments'),
+    request('/api/agent/state').catch(() => null),
+  ]);
+  if (agentData) state.agent = agentData;
+  const comments = Array.isArray(data.comments) ? data.comments : [];
+  const next = new Map(comments.map((comment) => [comment.id, comment]));
+
+  const added = [];
+  const changed = [];
+  const removed = [];
+  if (!firstLoad) {
+    for (const [id, comment] of next) {
+      const before = previous.get(id);
+      if (!before) added.push(id);
+      else if (commentSignature(before) !== commentSignature(comment)) changed.push(id);
+    }
+    for (const id of previous.keys()) {
+      if (!next.has(id)) removed.push(id);
+    }
+  }
+
+  state.comments = comments;
+  state.commentsLoaded = true;
+  if (state.editingId) {
+    const editing = comments.find((comment) => comment.id === state.editingId);
+    if (!editing || editing.resolved) {
+      state.editingId = null;
+      state.editDraft = '';
+    }
+  }
+  if (added.length || changed.length || removed.length) {
+    state.flashIds = new Set([...added, ...changed]);
+  }
   renderComments();
   renderPins();
+
+  if (!added.length && !changed.length && !removed.length) return;
+  scheduleCommentFlashClear();
+
+  if (source !== 'sse') return;
+  if (added.length) {
+    showNotesActivity(added.length === 1 ? 'New note' : `${added.length} new notes`);
+    showToast(added.length === 1 ? 'New note added' : `${added.length} new notes added`);
+    requestAnimationFrame(() => {
+      const id = added[added.length - 1];
+      const card = dom.commentList.querySelector(
+        `.comment-card[data-id="${CSS.escape(id)}"]`,
+      );
+      if (card) card.scrollIntoView({ block: 'nearest' });
+    });
+  } else if (changed.length) {
+    showNotesActivity('Note updated');
+    showToast(changed.length === 1 ? 'Note updated' : 'Notes updated');
+  } else {
+    showNotesActivity('Note removed');
+    showToast(removed.length === 1 ? 'Note removed' : 'Notes removed');
+  }
 }
 
 function queueComments() {
   clearTimeout(commentTimer);
   commentTimer = setTimeout(() => {
-    refreshComments().catch(() => {});
+    refreshComments({ source: 'sse' }).catch(() => {});
   }, 120);
 }
 
@@ -930,6 +1206,11 @@ function loadModel(name, { fit = false } = {}) {
           const size = bounds.getSize(new THREE.Vector3());
           state.modelRadius = Math.max(size.x, size.y, size.z) * 0.5 || 1;
         }
+        if (previous !== name) {
+          state.selectedPart = null;
+          state.partVisibility.clear();
+        }
+        applyPartVisibility();
         renderPins();
         if (state.wireframe) setWireframe(true);
         if (fit || previous !== name || !state.hasFramed) fitView(true);
@@ -1007,6 +1288,7 @@ async function uploadModel(file) {
       updateModelMeta(uploaded);
     }
     dismissHint();
+    flashModelUpdate();
     showToast(`Loaded ${uploaded.name}`);
   } catch (error) {
     showToast(error.message, true);
@@ -1017,7 +1299,26 @@ async function uploadModel(file) {
   }
 }
 
-async function refreshModels() {
+function flashModelUpdate() {
+  dom.stageFlash.classList.remove('is-active');
+  void dom.stageFlash.offsetWidth;
+  dom.stageFlash.classList.add('is-active');
+  dom.modelPicker.classList.remove('is-updated');
+  void dom.modelPicker.offsetWidth;
+  dom.modelPicker.classList.add('is-updated');
+  clearTimeout(state.modelFlashTimer);
+  state.modelFlashTimer = setTimeout(() => {
+    dom.stageFlash.classList.remove('is-active');
+    dom.modelPicker.classList.remove('is-updated');
+  }, 1400);
+}
+
+function announceModelUpdate(name) {
+  flashModelUpdate();
+  showToast(`Model updated: ${name}`);
+}
+
+async function refreshModels({ source = 'local' } = {}) {
   const previous = new Map(state.models.map((model) => [model.name, model]));
   const data = await request('/api/models');
   const models = Array.isArray(data.models) ? data.models : [];
@@ -1038,11 +1339,23 @@ async function refreshModels() {
     : models[0].name;
   const entry = models.find((model) => model.name === next);
   const previousEntry = previous.get(loadedBefore);
+  const fileChanged =
+    loadedBefore === next &&
+    previousEntry &&
+    (previousEntry.modified !== entry.modified ||
+      previousEntry.size !== entry.size);
   const changed =
-    loadedBefore !== next ||
-    !previousEntry ||
-    previousEntry.modified !== entry.modified ||
-    previousEntry.size !== entry.size;
+    loadedBefore !== next || !previousEntry || fileChanged;
+  const listChanged =
+    models.length !== previous.size ||
+    models.some((model) => {
+      const before = previous.get(model.name);
+      return (
+        !before ||
+        before.modified !== model.modified ||
+        before.size !== model.size
+      );
+    });
 
   if (next !== state.activeModel) {
     state.activeModel = next;
@@ -1053,15 +1366,23 @@ async function refreshModels() {
 
   if (changed && loadedBefore === next) {
     await loadModel(next, { fit: false });
+    if (source === 'sse' && fileChanged) announceModelUpdate(next);
   } else if (loadedBefore !== next) {
     await loadModel(next, { fit: true });
+    if (source === 'sse') {
+      flashModelUpdate();
+      showToast(`Switched to ${next}`);
+    }
+  } else if (source === 'sse' && listChanged) {
+    flashModelUpdate();
+    showToast('Model list updated');
   }
 }
 
 function queueModels() {
   clearTimeout(modelTimer);
   modelTimer = setTimeout(() => {
-    refreshModels().catch(() => {});
+    refreshModels({ source: 'sse' }).catch(() => {});
   }, 160);
 }
 
@@ -1167,6 +1488,78 @@ async function toggleResolved(id) {
   }
 }
 
+function startCommentEdit(id) {
+  const comment = state.comments.find((item) => item.id === id);
+  if (!comment || comment.resolved) return;
+  state.editingId = id;
+  state.editDraft = comment.text;
+  renderComments();
+  requestAnimationFrame(() => {
+    const input = dom.commentList.querySelector(
+      `.comment-edit-input[data-edit-id="${CSS.escape(id)}"]`,
+    );
+    if (!input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
+}
+
+function cancelCommentEdit() {
+  state.editingId = null;
+  state.editDraft = '';
+  renderComments();
+}
+
+async function saveCommentEdit(id) {
+  const comment = state.comments.find((item) => item.id === id);
+  if (!comment) return;
+  const text = state.editDraft.trim();
+  if (!text) {
+    showToast('Note text cannot be empty', true);
+    return;
+  }
+  if (text === comment.text) {
+    cancelCommentEdit();
+    return;
+  }
+  try {
+    await request(`/api/comments/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ text }),
+    });
+    state.editingId = null;
+    state.editDraft = '';
+    await refreshComments();
+    showToast('Note updated — queued for agent review');
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function undoComment(id) {
+  const info = state.agent && state.agent.status ? state.agent.status[id] : null;
+  if (!info || !info.undoable) return;
+  if (
+    !window.confirm(
+      'Undo this note\'s model change? Any later agent changes to the same model will also be reverted.',
+    )
+  ) {
+    return;
+  }
+  try {
+    const result = await request(`/api/agent/comments/${encodeURIComponent(id)}/undo`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    });
+    await refreshComments();
+    showToast(
+      `Reverted ${result.reverted.length} note${result.reverted.length === 1 ? '' : 's'}`,
+    );
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
 async function removeComment(id) {
   const comment = state.comments.find((item) => item.id === id);
   if (!comment) return;
@@ -1229,6 +1622,7 @@ function bindUi() {
     await refreshModels();
     if (state.loadedModel === name) {
       await loadModel(name, { fit: false });
+      flashModelUpdate();
       showToast('Model reloaded');
     }
   });
@@ -1284,6 +1678,19 @@ function bindUi() {
 
   dom.fitView.addEventListener('click', () => fitView(true));
 
+  dom.partsList.addEventListener('click', (event) => {
+    const row = event.target.closest('.part-row');
+    if (!row) return;
+    const name = row.dataset.name;
+    if (event.target.closest('[data-action="visibility"]')) {
+      const part = partMeshes().find((item) => item.name === name);
+      if (part) setPartVisible(name, !part.mesh.visible);
+      return;
+    }
+    selectPart(name);
+  });
+  dom.showAllParts.addEventListener('click', showAllParts);
+
   dom.pickMode.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-pick]');
     if (button) setPickMode(button.dataset.pick);
@@ -1301,7 +1708,20 @@ function bindUi() {
     const card = event.target.closest('.comment-card');
     if (!card) return;
     const id = card.dataset.id;
+    if (event.target.closest('textarea, input, select')) return;
     const action = event.target.closest('button[data-action]')?.dataset.action;
+    if (action === 'edit') {
+      startCommentEdit(id);
+      return;
+    }
+    if (action === 'save-edit') {
+      saveCommentEdit(id);
+      return;
+    }
+    if (action === 'cancel-edit') {
+      cancelCommentEdit();
+      return;
+    }
     if (action === 'shot') {
       const comment = state.comments.find((item) => item.id === id);
       if (comment && comment.screenshotUrl) openLightbox(comment.screenshotUrl);
@@ -1313,6 +1733,10 @@ function bindUi() {
     }
     if (action === 'delete') {
       removeComment(id);
+      return;
+    }
+    if (action === 'undo') {
+      undoComment(id);
       return;
     }
     focusComment(id);
@@ -1328,6 +1752,11 @@ function bindUi() {
   });
 
   dom.includeShot.addEventListener('change', syncShotPreview);
+
+  dom.commentList.addEventListener('input', (event) => {
+    const input = event.target.closest('.comment-edit-input');
+    if (input) state.editDraft = input.value;
+  });
 
   dom.lightbox.addEventListener('click', (event) => {
     if (event.target === dom.lightbox) closeLightbox();
@@ -1392,6 +1821,57 @@ function bindUi() {
   state.hintTimer = setTimeout(dismissHint, 9000);
 }
 
+function announceAgentEvent(payload) {
+  if (!payload) return;
+  const numbers = openNumbers();
+  const number = numbers.get(payload.commentId);
+  const label = number ? `note ${number}` : 'a note';
+  if (payload.action === 'claimed') {
+    showNotesActivity('Agent working');
+    showToast(`Agent is working on ${label}`);
+  } else if (payload.action === 'completed') {
+    if (payload.status === 'done') {
+      showNotesActivity('Agent done');
+      showToast(`Agent finished ${label}`);
+    } else if (payload.status === 'blocked') {
+      showNotesActivity('Agent blocked');
+      showToast(`Agent marked ${label} as blocked`, true);
+    } else {
+      showNotesActivity('Agent skipped');
+      showToast(`Agent skipped ${label}`);
+    }
+  } else if (payload.action === 'released') {
+    showNotesActivity('Agent released');
+    showToast(`Agent released ${label}`);
+  } else if (payload.action === 'undone') {
+    const count = Array.isArray(payload.reverted) ? payload.reverted.length : 1;
+    showNotesActivity('Undone');
+    showToast(`Reverted ${count} note${count === 1 ? '' : 's'}`);
+  }
+}
+
+async function refreshAgentState(payload = null) {
+  const data = await request('/api/agent/state');
+  state.agent = data;
+  renderComments();
+  announceAgentEvent(payload);
+}
+
+function queueAgent(event) {
+  pendingAgentEvent = event;
+  clearTimeout(agentTimer);
+  agentTimer = setTimeout(() => {
+    let payload = null;
+    try {
+      payload = pendingAgentEvent ? JSON.parse(pendingAgentEvent.data) : null;
+    } catch {
+      payload = null;
+    }
+    pendingAgentEvent = null;
+    refreshAgentState(payload).catch(() => {});
+  }, 120);
+}
+
 function connectEvents() {
   if (events) events.close();
   events = new EventSource('/api/events');
@@ -1399,6 +1879,7 @@ function connectEvents() {
   events.addEventListener('error', () => {});
   events.addEventListener('comments', queueComments);
   events.addEventListener('models', queueModels);
+  events.addEventListener('agent', queueAgent);
 }
 
 function resize() {
@@ -1431,6 +1912,8 @@ async function init() {
     const data = await request('/api/state');
     state.models = Array.isArray(data.models) ? data.models : [];
     state.comments = Array.isArray(data.comments) ? data.comments : [];
+    state.commentsLoaded = true;
+    state.agent = data.agent ?? { status: {} };
     state.activeModel = data.activeModel ?? null;
     updateModelSelect();
     renderComments();
@@ -1458,6 +1941,11 @@ async function init() {
   connectEvents();
   refreshHealth();
   setInterval(refreshHealth, 5000);
+  setInterval(() => {
+    if (state.agent && state.agent.working) {
+      refreshAgentState().catch(() => {});
+    }
+  }, 15000);
 }
 
 init();

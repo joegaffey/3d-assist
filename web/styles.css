@@ -289,10 +289,45 @@ svg {
   border-bottom: 1px solid var(--line);
 }
 
+.sidebar-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 26px;
+}
+
 .sidebar-head h1 {
   margin: 0;
   font-size: 18px;
   letter-spacing: -0.01em;
+}
+
+.activity-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 179, 92, 0.36);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  animation: activity-pop 0.28s ease both;
+}
+
+@keyframes activity-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .sidebar-head p {
@@ -330,6 +365,147 @@ svg {
   background: var(--bg-softer);
   color: var(--text);
   box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.parts-panel {
+  flex: none;
+  padding: 12px 14px 13px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(9, 12, 17, 0.24);
+}
+
+.parts-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.parts-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.parts-title h2 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.parts-title span {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.parts-head .mini-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 10.5px;
+}
+
+.parts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 154px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.13) transparent;
+}
+
+.part-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  border-radius: 8px;
+  transition: background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.part-row:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.part-row.is-selected {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(255, 179, 92, 0.28);
+}
+
+.part-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 29px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  text-align: left;
+}
+
+.part-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #4c5869;
+  transition: background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.part-row.is-selected .part-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(255, 179, 92, 0.16);
+}
+
+.part-name {
+  overflow: hidden;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.part-row.is-hidden .part-name {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: rgba(255, 255, 255, 0.24);
+}
+
+.part-eye {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.part-eye:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+}
+
+.part-eye.is-hidden {
+  color: #596474;
 }
 
 .comment-list {
@@ -372,6 +548,21 @@ svg {
   border-color: var(--line-strong);
 }
 
+.comment-card.is-flash {
+  animation: comment-flash 1.7s ease both;
+}
+
+@keyframes comment-flash {
+  0% {
+    border-color: rgba(255, 179, 92, 0.9);
+    box-shadow: 0 0 0 3px rgba(255, 179, 92, 0.18);
+  }
+  100% {
+    border-color: var(--line);
+    box-shadow: none;
+  }
+}
+
 .comment-card.is-selected {
   border-color: rgba(255, 179, 92, 0.5);
   background: linear-gradient(180deg, rgba(255, 179, 92, 0.07), transparent), var(--bg-soft);
@@ -379,6 +570,33 @@ svg {
 
 .comment-card.is-resolved {
   opacity: 0.62;
+}
+
+.comment-card.is-editing {
+  border-color: rgba(255, 179, 92, 0.55);
+  background: linear-gradient(180deg, rgba(255, 179, 92, 0.06), transparent), var(--bg-soft);
+}
+
+.comment-edit-input {
+  display: block;
+  width: 100%;
+  min-height: 78px;
+  margin: 8px 0 0;
+  padding: 9px 10px;
+  border: 1px solid rgba(255, 179, 92, 0.42);
+  border-radius: 9px;
+  background: rgba(5, 8, 12, 0.55);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.48;
+  outline: none;
+  resize: vertical;
+}
+
+.comment-edit-input:focus {
+  border-color: rgba(255, 179, 92, 0.65);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .comment-number {
@@ -432,6 +650,35 @@ svg {
 .kind-badge.kind-note {
   background: rgba(140, 170, 255, 0.12);
   color: #9db4ff;
+}
+
+.agent-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.agent-working {
+  background: rgba(120, 180, 255, 0.13);
+  color: #9dcaff;
+}
+
+.agent-done {
+  background: rgba(95, 226, 180, 0.13);
+  color: var(--good);
+}
+
+.agent-blocked {
+  background: rgba(255, 107, 122, 0.13);
+  color: #ff9aa4;
+}
+
+.agent-skipped {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
 }
 
 .comment-time {
@@ -538,6 +785,10 @@ svg {
 
 .mini-btn.resolve {
   color: var(--good);
+}
+
+.mini-btn.undo {
+  color: var(--accent);
 }
 
 .comment-actions .spacer {
@@ -736,6 +987,42 @@ svg {
   white-space: nowrap;
   backdrop-filter: blur(8px);
   pointer-events: none;
+}
+
+.stage-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+  border-radius: 0;
+}
+
+.stage-flash.is-active {
+  animation: stage-flash 1.25s ease both;
+}
+
+@keyframes stage-flash {
+  0% {
+    box-shadow: inset 0 0 0 2px rgba(255, 179, 92, 0.62), inset 0 0 70px rgba(255, 179, 92, 0.12);
+  }
+  100% {
+    box-shadow: inset 0 0 0 2px rgba(255, 179, 92, 0), inset 0 0 70px rgba(255, 179, 92, 0);
+  }
+}
+
+.model-picker.is-updated select {
+  animation: model-picker-flash 1.25s ease both;
+}
+
+@keyframes model-picker-flash {
+  0% {
+    border-color: rgba(255, 179, 92, 0.85);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  100% {
+    border-color: var(--line-strong);
+    box-shadow: none;
+  }
 }
 
 .stage-hint {

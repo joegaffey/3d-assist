@@ -55,7 +55,10 @@
         <aside class="sidebar">
           <div class="sidebar-head">
             <div>
-              <h1>Review notes</h1>
+              <div class="sidebar-title">
+                <h1>Review notes</h1>
+                <span id="notes-activity" class="activity-pill" role="status" aria-live="polite" hidden></span>
+              </div>
               <p id="comment-summary">Loading…</p>
             </div>
             <div id="filter-tabs" class="filter-tabs" role="group" aria-label="Filter notes">
@@ -64,6 +67,17 @@
               <button type="button" data-filter="resolved">Resolved</button>
             </div>
           </div>
+
+          <section id="parts-panel" class="parts-panel" hidden>
+            <div class="parts-head">
+              <div class="parts-title">
+                <h2>Model parts</h2>
+                <span id="parts-summary"></span>
+              </div>
+              <button id="show-all-parts" class="mini-btn" type="button">Show all</button>
+            </div>
+            <div id="parts-list" class="parts-list"></div>
+          </section>
 
           <div id="comment-list" class="comment-list" aria-live="polite"></div>
 
@@ -103,6 +117,8 @@
               <span>.glb recommended, .gltf must be self-contained · 256 MB max</span>
             </div>
           </div>
+
+          <div id="stage-flash" class="stage-flash" aria-hidden="true"></div>
 
           <div id="loading" class="loading" hidden>
             <span class="spinner" aria-hidden="true"></span>

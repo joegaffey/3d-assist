@@ -10,6 +10,8 @@ re-exports `models/current.glb`, and the viewer hot-reloads over SSE.
 No bundler. The Node server serves the web app, the three.js modules from
 `node_modules`, the models, and the screenshots.
 
+Agent operating instructions are in [AGENTS.md](AGENTS.md).
+
 ## Quick start
 
 ```bash
@@ -81,14 +83,74 @@ Add `&overwrite=1` to replace an existing file.
    - object name and world-space anchor point
    - camera position, target and FOV
    - an absolute path to the screenshot
-- optional geometry target: GLB triangle/vertex index, triangle corner
-  positions and barycentric coordinates
+   - optional geometry target: GLB triangle/vertex index, triangle corner
+     positions and barycentric coordinates
 3. The agent makes changes with the Blender MCP tools.
 4. The agent exports `models/current.glb`; the browser reloads it.
-5. The reviewer resolves notes in the sidebar when satisfied.
+5. The reviewer can **Edit** an unresolved note. Saving changes its revision,
+   so it becomes pending for the agent again.
+6. The reviewer resolves notes in the sidebar when satisfied.
 
 `FEEDBACK.md` is generated atomically after every change. Open notes are
 numbered identically to the pins in the viewer.
+
+The viewer also reports live changes: a model re-export flashes the stage and
+model picker with a toast, and incoming note changes flash the affected card
+and show an **Updated** activity pill. Local actions get their own toast.
+
+## Agent queue
+
+The server coordinates a single-agent (or multi-agent) review queue without
+coupling to any harness. A note is claimed with a lease, handled in the agent's
+existing session, and completed only if the exported GLB actually changed.
+
+```bash
+npm run feedback -- --next --wait --owner my-agent
+npm run feedback -- --complete <claimId> --summary "Separated the wheel"
+npm run feedback -- --release <claimId>
+npm run feedback -- --undo <commentId> --confirm
+npm run feedback -- --agent-state
+```
+
+- `--next` returns JSON with `claim`, `note`, and an absolute `screenshotPath`.
+- `--wait` long-polls for work (default 25s when used after `--next`).
+- `--complete --status done` is rejected unless the model hash changed.
+  `blocked` and `skipped` record the outcome without requiring an export.
+- Claims expire after `--lease` seconds (default 900) and return to the queue.
+- Each claim snapshots the model before the agent edits it. A handled note gets
+  an **Undo** button when that snapshot exists.
+- Undo restores the pre-claim model. If later handled notes changed the same
+  model, undo reverts those too; pass `--confirm` (or confirm in the viewer).
+- Notes remain open after completion; the reviewer resolves them.
+- Note revisions are `id + updatedAt`; editing a claimed note invalidates the
+  old claim.
+
+The viewer shows **Agent working**, **Handled**, **Blocked**, and **Skipped**
+badges from this state and announces agent activity over SSE.
+
+### Starting the loop
+
+The loop is not a daemon; it runs inside one agent session. Send the agent:
+
+```text
+Run the 3d-assist review loop until no claims remain.
+Use: npm run feedback -- --next --wait 25 --owner <harness>
+Apply each note in Blender via MCP, export the referenced model,
+then complete the claim with --complete <claimId> --summary "...".
+Leave notes open for reviewer verification. Do not start another agent session
+or a watcher; if a note is already implemented but open, ask me to resolve it.
+```
+
+The agent repeats claim → edit → export → complete until `--next` returns
+`claim: null`. Detailed agent rules live in [AGENTS.md](AGENTS.md).
+
+## Model parts
+
+The sidebar lists every mesh in the active GLB under **Model parts**. Click a
+part to select it and draw a teal wireframe overlay on it; use the eye button to
+show or hide it. **Show all** restores every part. Selection and visibility are
+kept when the same model is re-exported, so a hidden wheel stays hidden through
+an agent update.
 
 ## Blender bridge
 
@@ -160,6 +222,11 @@ Environment variables for the server:
 | `GET` | `/api/state` | models, comments, active model |
 | `GET` | `/api/models` | model list |
 | `POST` | `/api/models?name=foo.glb[&overwrite=1]` | upload a raw GLB/GLTF body |
+| `GET` | `/api/agent/state` | pending, working, and handled agent queue state |
+| `GET` | `/api/agent/next?wait=25&lease=900&owner=...` | claim the next note |
+| `POST` | `/api/agent/claims/:id/complete` | complete/reject a claimed note |
+| `POST` | `/api/agent/claims/:id/release` | return a claim to the queue |
+| `POST` | `/api/agent/comments/:id/undo` | restore the pre-claim model snapshot |
 | `POST` | `/api/comments` | add a note (`text`, `kind`, `point`, `camera`, `model`, `screenshot`) |
 | `PATCH` | `/api/comments/:id` | change `resolved`, `text` or `kind` |
 | `DELETE` | `/api/comments/:id` | delete a note and its screenshot |
